@@ -20,8 +20,11 @@ export function useBrand() {
     brandMark = <BrandMark colorScheme={resolvedColorScheme} />;
   }
 
-  if ('repo' in config.storage) {
+  if (config.storage.kind === 'github') {
     brandName = serializeRepoConfig(config.storage.repo);
+  }
+  if (config.storage.kind === 'azure-devops') {
+    brandName = `${config.storage.organization}/${config.storage.project}`;
   }
   if (config.cloud) {
     brandName = config.cloud.project;

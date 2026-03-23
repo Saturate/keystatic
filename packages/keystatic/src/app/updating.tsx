@@ -199,7 +199,75 @@ export function useUpsertItem(args: {
           deletions: [...filesToDelete],
         });
         await hydrateTreeCacheWithEntries(updatedTree.entries);
-        if (
+        if (args.config.storage.kind === 'azure-devops') {
+          if (!repoInfo) {
+            throw new Error('Repo info not loaded');
+          }
+          const auth = await import('../app/auth').then(m =>
+            m.getAuth(args.config)
+          );
+          if (!auth) throw new Error('Not authorized');
+          const baseUrl = `https://dev.azure.com/${args.config.storage.organization}/${args.config.storage.project}/_apis/git/repositories/${args.config.storage.repo}`;
+          const pushRes = await fetch(
+            `${baseUrl}/pushes?api-version=7.1`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${auth.accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                refUpdates: [
+                  {
+                    name: `refs/heads/${override?.branch ?? currentBranch}`,
+                    oldObjectId: override?.sha ?? baseCommit,
+                  },
+                ],
+                commits: [
+                  {
+                    comment: `Update ${args.basePath}`,
+                    changes: [
+                      ...additions.map(addition => ({
+                        changeType: 'add',
+                        item: { path: `/${addition.path}` },
+                        newContent: {
+                          content: base64Encode(addition.contents),
+                          contentType: 'base64encoded',
+                        },
+                      })),
+                      ...deletions.map(d => ({
+                        changeType: 'delete',
+                        item: { path: `/${d.path}` },
+                      })),
+                    ],
+                  },
+                ],
+              }),
+            }
+          );
+          if (!pushRes.ok) {
+            const text = await pushRes.text();
+            if (pushRes.status === 409) {
+              setState({
+                kind: 'needs-new-branch',
+                reason:
+                  'This entry has been updated since it was opened. Create a new branch to save changes.',
+              });
+              return false;
+            }
+            if (pushRes.status === 403 && text.includes('TF402455')) {
+              setState({
+                kind: 'needs-new-branch',
+                reason:
+                  'Changes must be made via pull request to this branch. Create a new branch to save changes.',
+              });
+              return false;
+            }
+            throw new Error(`ADO push failed: ${text.slice(0, 200)}`);
+          }
+          setState({ kind: 'updated' });
+          return true;
+        } else if (
           args.config.storage.kind === 'github' ||
           args.config.storage.kind === 'cloud'
         ) {
@@ -408,7 +476,47 @@ export function useDeleteItem(args: {
           deletions,
         });
         await hydrateTreeCacheWithEntries(updatedTree.entries);
-        if (args.storage.kind === 'github' || args.storage.kind === 'cloud') {
+        if (args.storage.kind === 'azure-devops') {
+          const auth = await import('../app/auth').then(m =>
+            m.getAuth({ storage: args.storage } as Config)
+          );
+          if (!auth) throw new Error('Not authorized');
+          const baseUrl = `https://dev.azure.com/${args.storage.organization}/${args.storage.project}/_apis/git/repositories/${args.storage.repo}`;
+          const pushRes = await fetch(
+            `${baseUrl}/pushes?api-version=7.1`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${auth.accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                refUpdates: [
+                  {
+                    name: `refs/heads/${currentBranch}`,
+                    oldObjectId: baseCommit,
+                  },
+                ],
+                commits: [
+                  {
+                    comment: `Delete ${args.basePath}`,
+                    changes: deletions.map(path => ({
+                      changeType: 'delete',
+                      item: { path: `/${path}` },
+                    })),
+                  },
+                ],
+              }),
+            }
+          );
+          if (!pushRes.ok) {
+            throw new Error(
+              `ADO push failed: ${(await pushRes.text()).slice(0, 200)}`
+            );
+          }
+          setState({ kind: 'updated' });
+          return true;
+        } else if (args.storage.kind === 'github' || args.storage.kind === 'cloud') {
           if (!repoInfo) {
             throw new Error('Repo info not loaded');
           }

@@ -20,6 +20,14 @@ export function getSyncAuth(config: Config) {
     }
     return { accessToken };
   }
+  if (config.storage.kind === 'azure-devops') {
+    const cookies = parse(document.cookie);
+    const accessToken = cookies['keystatic-ado-access-token'];
+    if (!accessToken) {
+      return null;
+    }
+    return { accessToken };
+  }
   if (config.storage.kind === 'cloud') {
     return getCloudAuth(config);
   }
@@ -52,6 +60,29 @@ let _refreshTokenPromise: Promise<{ accessToken: string } | null> | undefined;
 export async function getAuth(config: Config) {
   const token = getSyncAuth(config);
 
+  if (config.storage.kind === 'azure-devops' && !token) {
+    if (!_refreshTokenPromise) {
+      _refreshTokenPromise = (async () => {
+        try {
+          const res = await fetch('/api/keystatic/azure-devops/refresh-token', {
+            method: 'POST',
+          });
+          if (res.status === 200) {
+            const cookies = parse(document.cookie);
+            const accessToken = cookies['keystatic-ado-access-token'];
+            if (accessToken) {
+              return { accessToken };
+            }
+          }
+        } catch {
+        } finally {
+          _refreshTokenPromise = undefined;
+        }
+        return null;
+      })();
+    }
+    return _refreshTokenPromise;
+  }
   if (config.storage.kind === 'github' && !token) {
     if (!_refreshTokenPromise) {
       _refreshTokenPromise = (async () => {

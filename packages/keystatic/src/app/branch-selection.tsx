@@ -142,17 +142,42 @@ export function CreateBranchDialog(props: {
           if (event.target !== event.currentTarget) return;
           event.preventDefault();
           const fullBranchName = (branchPrefix ?? '') + branchName;
-          const name = `refs/heads/${fullBranchName}`;
-          const result = await createBranch({
-            input: {
-              name,
-              oid: branches.get(baseBranch)!.commitSha,
-              repositoryId: repoInfo!.id,
-            },
-          });
+          const commitSha = branches.get(baseBranch)!.commitSha;
 
-          if (result.data?.createRef?.__typename) {
-            props.onCreate(fullBranchName);
+          if (config.storage.kind === 'azure-devops') {
+            const { getAuth } = await import('./auth');
+            const auth = await getAuth(config);
+            if (!auth) return;
+            const baseUrl = `https://dev.azure.com/${config.storage.organization}/${config.storage.project}/_apis/git/repositories/${config.storage.repo}`;
+            const res = await fetch(`${baseUrl}/refs?api-version=7.1`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${auth.accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify([
+                {
+                  name: `refs/heads/${fullBranchName}`,
+                  oldObjectId: '0000000000000000000000000000000000000000',
+                  newObjectId: commitSha,
+                },
+              ]),
+            });
+            if (res.ok) {
+              props.onCreate(fullBranchName);
+            }
+          } else {
+            const name = `refs/heads/${fullBranchName}`;
+            const result = await createBranch({
+              input: {
+                name,
+                oid: commitSha,
+                repositoryId: repoInfo!.id,
+              },
+            });
+            if (result.data?.createRef?.__typename) {
+              props.onCreate(fullBranchName);
+            }
           }
         }}
       >

@@ -699,21 +699,42 @@ export function fetchGitHubTreeData(sha: string, config: Config) {
     }
     const auth = await getAuth(config);
     if (!auth) throw new Error('Not authorized');
-    const { tree }: { tree: (TreeEntry & { url: string; size?: number })[] } =
-      await fetch(
-        config.storage.kind === 'github'
-          ? `https://api.github.com/repos/${serializeRepoConfig(
-              config.storage.repo
-            )}/git/trees/${sha}?recursive=1`
-          : `${KEYSTATIC_CLOUD_API_URL}/v1/github/trees/${sha}`,
-        {
-          headers: {
-            Authorization: `Bearer ${auth.accessToken}`,
-            ...(config.storage.kind === 'cloud' ? KEYSTATIC_CLOUD_HEADERS : {}),
-          },
-        }
-      ).then(x => x.json());
-    const treeEntries = tree.map(({ url, size, ...rest }) => rest as TreeEntry);
+    let treeEntries: TreeEntry[];
+    if (config.storage.kind === 'azure-devops') {
+      const baseUrl = `https://dev.azure.com/${config.storage.organization}/${config.storage.project}/_apis/git/repositories/${config.storage.repo}`;
+      // ADO doesn't support tree-by-sha; use items endpoint with default branch
+      // sha is used as branch name hint (registered by the shell provider)
+      const url = `${baseUrl}/items?recursionLevel=Full&versionDescriptor.version=${encodeURIComponent(sha)}&versionDescriptor.versionType=branch&api-version=7.1`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${auth.accessToken}` },
+      });
+      if (!res.ok) throw new Error(`ADO tree fetch failed: ${res.status}`);
+      const data: { value: Array<{ objectId: string; path: string; gitObjectType: string }> } = await res.json();
+      treeEntries = data.value
+        .filter(item => item.gitObjectType === 'blob')
+        .map(item => ({
+          path: item.path.replace(/^\//, ''),
+          mode: '100644',
+          type: 'blob',
+          sha: item.objectId,
+        }));
+    } else {
+      const { tree }: { tree: (TreeEntry & { url: string; size?: number })[] } =
+        await fetch(
+          config.storage.kind === 'github'
+            ? `https://api.github.com/repos/${serializeRepoConfig(
+                config.storage.repo
+              )}/git/trees/${sha}?recursive=1`
+            : `${KEYSTATIC_CLOUD_API_URL}/v1/github/trees/${sha}`,
+          {
+            headers: {
+              Authorization: `Bearer ${auth.accessToken}`,
+              ...(config.storage.kind === 'cloud' ? KEYSTATIC_CLOUD_HEADERS : {}),
+            },
+          }
+        ).then(x => x.json());
+      treeEntries = tree.map(({ url, size, ...rest }) => rest as TreeEntry);
+    }
     await setTreeToPersistedCache(sha, treeEntriesToTreeNodes(treeEntries));
     return hydrateTreeCacheWithEntries(treeEntries);
   })();
@@ -783,4 +804,163 @@ function getChangedData(
       })
     ),
   };
+}
+
+// Azure DevOps shell provider — fetches branches and tree via REST API
+// instead of GitHub GraphQL. Provides same React contexts.
+
+type AdoRef = {
+  name: string;
+  objectId: string;
+};
+
+async function fetchAdoBranches(
+  config: Extract<Config['storage'], { kind: 'azure-devops' }>,
+  token: string
+): Promise<Map<string, BranchInfo>> {
+  const baseUrl = `https://dev.azure.com/${config.organization}/${config.project}/_apis/git/repositories/${config.repo}`;
+  const res = await fetch(
+    `${baseUrl}/refs?filter=heads/&api-version=7.1`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!res.ok) throw new Error(`ADO refs fetch failed: ${res.status}`);
+  const data: { value: AdoRef[] } = await res.json();
+  const branches = new Map<string, BranchInfo>();
+  for (const ref of data.value) {
+    const name = ref.name.replace(/^refs\/heads\//, '');
+    branches.set(name, {
+      id: ref.objectId,
+      commitSha: ref.objectId,
+      // ADO doesn't return tree SHA in refs — use branch name as tree key
+      treeSha: name,
+    });
+  }
+  return branches;
+}
+
+async function fetchAdoRepoInfo(
+  config: Extract<Config['storage'], { kind: 'azure-devops' }>,
+  token: string
+): Promise<RepoInfo | null> {
+  const baseUrl = `https://dev.azure.com/${config.organization}/${config.project}/_apis/git/repositories/${config.repo}`;
+  const res = await fetch(`${baseUrl}?api-version=7.1`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  const repo: { id: string; name: string; defaultBranch: string } =
+    await res.json();
+  return {
+    id: repo.id,
+    defaultBranch: repo.defaultBranch.replace(/^refs\/heads\//, ''),
+    isPrivate: true,
+    owner: config.organization,
+    name: repo.name,
+    hasWritePermission: true,
+    upstream: { owner: config.organization, name: repo.name },
+  };
+}
+
+export function AzureDevOpsAppShellProvider(props: {
+  currentBranch: string;
+  config: Config;
+  children: ReactNode;
+}) {
+  const router = useRouter();
+  const storageConfig = props.config.storage as Extract<
+    Config['storage'],
+    { kind: 'azure-devops' }
+  >;
+
+  const adoData = useData(
+    useCallback(async () => {
+      const auth = await getAuth(props.config);
+      if (!auth) throw new Error('Not authorized');
+      const [branches, repoInfo] = await Promise.all([
+        fetchAdoBranches(storageConfig, auth.accessToken),
+        fetchAdoRepoInfo(storageConfig, auth.accessToken),
+      ]);
+      return { branches, repoInfo };
+    }, [props.config, storageConfig])
+  );
+
+  const branches = useMemo(() => {
+    if (adoData.kind !== 'loaded') return new Map<string, BranchInfo>();
+    return adoData.data.branches;
+  }, [adoData]);
+
+  const repoInfo = useMemo(() => {
+    if (adoData.kind !== 'loaded') return null;
+    return adoData.data.repoInfo;
+  }, [adoData]);
+
+  const defaultBranch = repoInfo?.defaultBranch ?? 'main';
+
+  // For ADO, treeSha is the branch name (used by fetchGitHubTreeData's ADO path)
+  const defaultBranchTree = useGitHubTreeData(defaultBranch, props.config);
+  const currentBranchTree = useGitHubTreeData(
+    props.currentBranch,
+    props.config
+  );
+
+  const allTreeData = useMemo(() => {
+    const scopedDefault = mapDataState(defaultBranchTree, tree =>
+      scopeEntriesWithPathPrefix(tree, props.config)
+    );
+    const scopedCurrent = mapDataState(currentBranchTree, tree =>
+      scopeEntriesWithPathPrefix(tree, props.config)
+    );
+    return {
+      unscopedDefault: currentBranchTree,
+      scoped: {
+        default: scopedDefault,
+        current: scopedCurrent,
+        merged: mergeDataStates({
+          default: scopedDefault,
+          current: scopedCurrent,
+        }),
+      },
+    };
+  }, [currentBranchTree, defaultBranchTree, props.config]);
+
+  const changedData = useMemo(() => {
+    if (allTreeData.scoped.merged.kind !== 'loaded') {
+      return {
+        collections: new Map<
+          string,
+          {
+            removed: Set<string>;
+            added: Set<string>;
+            changed: Set<string>;
+            totalCount: number;
+          }
+        >(),
+        singletons: new Set<string>(),
+      };
+    }
+    return getChangedData(props.config, allTreeData.scoped.merged.data);
+  }, [allTreeData, props.config]);
+
+  useEffect(() => {
+    if (adoData.kind === 'error') {
+      window.location.href = `/api/keystatic/azure-devops/login?from=${router.params
+        .map(encodeURIComponent)
+        .join('/')}`;
+    }
+  }, [adoData, router]);
+
+  return (
+    <AppShellErrorContext.Provider value={undefined}>
+      <CurrentBranchContext.Provider value={props.currentBranch}>
+        <BranchesContext.Provider value={branches}>
+          <RepoInfoContext.Provider value={repoInfo}>
+            <ChangedContext.Provider value={changedData}>
+              <TreeContext.Provider value={allTreeData}>
+                {props.children}
+              </TreeContext.Provider>
+            </ChangedContext.Provider>
+          </RepoInfoContext.Provider>
+        </BranchesContext.Provider>
+      </CurrentBranchContext.Provider>
+    </AppShellErrorContext.Provider>
+  );
 }

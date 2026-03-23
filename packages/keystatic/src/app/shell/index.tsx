@@ -9,6 +9,7 @@ import { isGitHubConfig, isLocalConfig } from '../utils';
 import { AppStateContext, ConfigContext } from './context';
 import {
   GitHubAppShellProvider,
+  AzureDevOpsAppShellProvider,
   AppShellErrorContext,
   LocalAppShellProvider,
   useBranches,
@@ -76,6 +77,16 @@ export const AppShell = (props: {
     </ConfigContext.Provider>
   );
 
+  if (props.config.storage.kind === 'azure-devops') {
+    return (
+      <AzureDevOpsAppShellProvider
+        currentBranch={props.currentBranch}
+        config={props.config}
+      >
+        {inner}
+      </AzureDevOpsAppShellProvider>
+    );
+  }
   if (isGitHubConfig(props.config) || props.config.storage.kind === 'cloud') {
     return (
       <GitHubAppShellProvider

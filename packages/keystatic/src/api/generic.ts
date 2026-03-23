@@ -10,6 +10,7 @@ import { handleGitHubAppCreation, localModeApiHandler } from '#api-handler';
 import { webcrypto } from '#webcrypto';
 import { bytesToHex } from '../hex';
 import { decryptValue, encryptValue } from './encryption';
+import { AzureDevOpsServerProvider } from '../app/storage/providers/azure-devops/server';
 
 export type APIRouteConfig = {
   /** @default process.env.KEYSTATIC_GITHUB_CLIENT_ID */
@@ -95,6 +96,28 @@ export function makeGenericAPIRouteHandler(
   if (_config2.config.storage.kind === 'cloud') {
     return async function keystaticAPIRoute(): Promise<KeystaticResponse> {
       return { status: 404, body: 'Not Found' };
+    };
+  }
+
+  if (_config2.config.storage.kind === 'azure-devops') {
+    const adoProvider = new AzureDevOpsServerProvider({
+      tenantId: _config2.config.storage.tenantId,
+      clientId: _config2.config.storage.clientId,
+    });
+    const missing = adoProvider.validateConfig();
+    if (missing.length > 0 && process.env.NODE_ENV !== 'development') {
+      throw new Error(
+        `Missing required config for Azure DevOps storage:\n${missing
+          .map(m => `- ${m.key}${m.envVar ? ` (${m.envVar})` : ''}: ${m.description}`)
+          .join('\n')}`
+      );
+    }
+    return async function keystaticAPIRoute(
+      req: KeystaticRequest
+    ): Promise<KeystaticResponse> {
+      const params = getParams(req);
+      const result = await adoProvider.handleRequest(req, params);
+      return result ?? { status: 404, body: 'Not Found' };
     };
   }
 

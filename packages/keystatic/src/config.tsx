@@ -120,6 +120,32 @@ export type LocalConfig<
 
 type CloudStorageConfig = { kind: 'cloud' } & CommonRemoteStorageConfig;
 
+type AzureDevOpsStorageConfig = {
+  kind: 'azure-devops';
+  organization: string;
+  project: string;
+  repo: string;
+  tenantId: string;
+  clientId?: string;
+} & CommonRemoteStorageConfig;
+
+export type AzureDevOpsConfig<
+  Collections extends {
+    [key: string]: Collection<Record<string, ComponentSchema>, string>;
+  } = {
+    [key: string]: Collection<Record<string, ComponentSchema>, string>;
+  },
+  Singletons extends {
+    [key: string]: Singleton<Record<string, ComponentSchema>>;
+  } = {
+    [key: string]: Singleton<Record<string, ComponentSchema>>;
+  },
+> = {
+  storage: AzureDevOpsStorageConfig;
+  collections?: Collections;
+  singletons?: Singletons;
+} & CommonConfig<Collections, Singletons>;
+
 export type CloudConfig<
   Collections extends {
     [key: string]: Collection<Record<string, ComponentSchema>, string>;
@@ -150,7 +176,11 @@ export type Config<
     [key: string]: Singleton<Record<string, ComponentSchema>>;
   },
 > = {
-  storage: LocalStorageConfig | GitHubStorageConfig | CloudStorageConfig;
+  storage:
+    | LocalStorageConfig
+    | GitHubStorageConfig
+    | CloudStorageConfig
+    | AzureDevOpsStorageConfig;
   collections?: Collections;
   singletons?: Singletons;
 } & ({} extends Collections ? {} : { collections: Collections }) &
